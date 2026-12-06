@@ -1,0 +1,4 @@
+Initial release:
+- Floating Dual Connections card + Quick Settings tile
+- Auto-discovery of bonded Soundcore headphones and RFCOMM UUIDs
+- Live state sync and per-device persistent row ordering

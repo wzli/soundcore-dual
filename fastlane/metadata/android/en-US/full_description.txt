@@ -1,0 +1,12 @@
+Quickly switch multipoint (Dual Connections) devices on supported Soundcore headphones without navigating through multiple screens in the official app.
+
+Features:
+* App icon and unhighlighted Quick Settings tile that open a compact floating card
+* Auto-discovers paired Soundcore headphones and their RFCOMM service UUIDs
+* Device picker when multiple Soundcore/Bluetooth headphones are paired
+* Live connection status updates with pending lock to prevent accidental double-taps
+* Per-headphone custom row ordering (Order mode) saved across sessions
+* Zero ads, zero analytics, zero internet permission — only Bluetooth Connect
+
+Compatibility:
+Supports Soundcore headphones that expose the Soundcore RFCOMM/SPP service and use the 0x0b Dual Connections command group (tested on soundcore Space 2). Models that use BLE GATT only or a different protocol handler are not supported yet.

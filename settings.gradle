@@ -1,0 +1,2 @@
+rootProject.name = "SoundcoreDual"
+include(":app")

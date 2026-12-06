@@ -1,0 +1,9 @@
+build/
+app/build/
+.gradle/
+local.properties
+*.apk
+*.keystore
+*.jks
+termux-stubs/
+build-termux.sh
