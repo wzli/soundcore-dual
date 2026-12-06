@@ -1,7 +1,9 @@
-name: Release APK
+name: Build & Release APK
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
   workflow_dispatch:
@@ -24,16 +26,27 @@ jobs:
       - name: Build release APK
         run: gradle assembleRelease
       - name: Sign release APK
-        uses: r0adkll/sign-android-release@v1
-        if: ${{ secrets.SIGNING_KEY != '' }}
-        with:
-          releaseDirectory: app/build/outputs/apk/release
-          signingKeyBase64: ${{ secrets.SIGNING_KEY }}
-          alias: ${{ secrets.ALIAS }}
-          keyStorePassword: ${{ secrets.KEY_STORE_PASSWORD }}
-          keyPassword: ${{ secrets.KEY_PASSWORD }}
+        env:
+          SIGNING_KEY_B64: ${{ secrets.SIGNING_KEY }}
+          KEYSTORE_PASS: ${{ secrets.KEY_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ALIAS }}
+          KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          UNSIGNED="app/build/outputs/apk/release/app-release-unsigned.apk"
+          OUT="app/build/outputs/apk/release/SoundcoreDual.apk"
+          if [ -n "$SIGNING_KEY_B64" ]; then
+            echo "$SIGNING_KEY_B64" | base64 -d > release.jks
+            APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n1)
+            ZIPALIGN=$(find "$ANDROID_HOME/build-tools" -name zipalign | sort -V | tail -n1)
+            "$ZIPALIGN" -f -p 4 "$UNSIGNED" aligned.apk
+            "$APKSIGNER" sign --ks release.jks --ks-pass "pass:$KEYSTORE_PASS" --key-pass "pass:$KEY_PASS" --ks-key-alias "$KEY_ALIAS" --out "$OUT" aligned.apk
+            rm -f release.jks aligned.apk
+          else
+            cp "$UNSIGNED" "$OUT"
+          fi
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: app/build/outputs/apk/release/*.apk
+          files: app/build/outputs/apk/release/SoundcoreDual.apk
+          generate_release_notes: true
