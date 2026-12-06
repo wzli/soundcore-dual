@@ -2,6 +2,12 @@
 
 A lightweight Android quick-switcher (launcher popup + Quick Settings tile) to toggle multipoint (**Dual Connections**) devices on Soundcore headphones in one tap—without navigating through the official Soundcore app.
 
+<p align="center">
+  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/1.png" width="260" alt="Soundcore Dual floating switcher" />
+  &nbsp;&nbsp;
+  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/2.png" width="260" alt="Reorder mode" />
+</p>
+
 ## Features
 - **Floating Quick-Switch Card:** Opens directly over your current app from a home-screen shortcut or Quick Settings tile (`Soundcore Dual`).
 - **Auto-Discovery:** Automatically finds bonded Soundcore/Anker headphones and inspects their Bluetooth SDP UUIDs (`0cf12d31-...` / `011cf5da-...` / SPP fallback).
