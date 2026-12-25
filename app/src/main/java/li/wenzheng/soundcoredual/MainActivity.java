@@ -85,6 +85,7 @@ public class MainActivity extends Activity {
     private String pendingMacKey = null;
     private boolean pendingTargetConnect = false;
     private List<SoundcoreClient.PairedDevice> latestDevices = null;
+    private AlertDialog pickerDialog = null;
 
     private final Runnable pendingTimeoutRunnable = new Runnable() {
         @Override
@@ -164,6 +165,7 @@ public class MainActivity extends Activity {
         badge.setBackground(makeRoundedBox(colorAccentSoft, 20, 0, 0));
         ImageView icon = new ImageView(this);
         icon.setImageResource(R.drawable.ic_tile);
+        icon.setColorFilter(darkMode ? 0xFFFFFFFF : colorAccent);
         badge.addView(icon, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
         LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(dp(40), dp(40));
         badgeLp.setMargins(0, 0, dp(12), 0);
@@ -289,6 +291,9 @@ public class MainActivity extends Activity {
                         handler.removeCallbacks(backupPollRunnable);
                         progressBar.setVisibility(View.GONE);
                         setControlsEnabled(true);
+                        if (latestDevices != null) {
+                            renderDevices(latestDevices);
+                        }
                         statusView.setText("Disconnected — tap Refresh");
                     }
                 });
@@ -344,10 +349,14 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         if (requestCode == REQ_BT && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            headphoneBtn.setEnabled(true);
+            refreshBtn.setEnabled(true);
             initSelectedHeadphone();
             requestListAsync(true);
         } else {
             progressBar.setVisibility(View.GONE);
+            headphoneBtn.setEnabled(false);
+            refreshBtn.setEnabled(false);
             statusView.setText("Bluetooth permission required");
         }
     }
@@ -368,6 +377,10 @@ public class MainActivity extends Activity {
     }
 
     private void showHeadphonePicker() {
+        if (checkSelfPermission(PERM_BT_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            statusView.setText("Bluetooth permission required");
+            return;
+        }
         BluetoothAdapter adapter = getBtAdapter();
         final List<BluetoothDevice> candidates = SoundcoreClient.listCandidateDevices(adapter);
         if (candidates.isEmpty()) {
@@ -381,7 +394,10 @@ public class MainActivity extends Activity {
             boolean isCurrent = d.getAddress().equalsIgnoreCase(selectedHeadphoneMac);
             labels[i] = (isCurrent ? "✓ " : "") + name;
         }
-        new AlertDialog.Builder(this)
+        if (pickerDialog != null && pickerDialog.isShowing()) {
+            pickerDialog.dismiss();
+        }
+        pickerDialog = new AlertDialog.Builder(this)
             .setTitle("Select Soundcore Device")
             .setItems(labels, new DialogInterface.OnClickListener() {
                 @Override
@@ -405,6 +421,14 @@ public class MainActivity extends Activity {
                         }
                     });
                     requestListAsync(true);
+                }
+            })
+            .setOnDismissListener(new DialogInterface.OnDismissListener() {
+                @Override
+                public void onDismiss(DialogInterface dialog) {
+                    if (pickerDialog == dialog) {
+                        pickerDialog = null;
+                    }
                 }
             })
             .show();
@@ -487,8 +511,13 @@ public class MainActivity extends Activity {
                         @Override
                         public void run() {
                             pendingMacKey = null;
+                            handler.removeCallbacks(pendingTimeoutRunnable);
+                            handler.removeCallbacks(backupPollRunnable);
                             progressBar.setVisibility(View.GONE);
                             setControlsEnabled(true);
+                            if (latestDevices != null) {
+                                renderDevices(latestDevices);
+                            }
                             statusView.setText(e.getMessage() != null ? e.getMessage() : "Connection failed");
                         }
                     });
@@ -780,13 +809,19 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         super.onDestroy();
         handler.removeCallbacksAndMessages(null);
+        if (pickerDialog != null && pickerDialog.isShowing()) {
+            pickerDialog.dismiss();
+        }
+        pickerDialog = null;
         client.setListener(null);
-        executor.execute(new Runnable() {
+        Thread closeThread = new Thread(new Runnable() {
             @Override
             public void run() {
                 client.close();
             }
-        });
-        executor.shutdown();
+        }, "SoundcoreClose");
+        closeThread.setDaemon(true);
+        closeThread.start();
+        executor.shutdownNow();
     }
 }
