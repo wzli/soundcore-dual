@@ -56,18 +56,21 @@ public class SoundcoreClient {
         void onDisconnected(String reason);
     }
 
+    private final Object writeLock = new Object();
     private BluetoothSocket socket;
+    private BluetoothSocket connectingSocket;
     private OutputStream out;
     private Thread readerThread;
     private volatile boolean closed = false;
-    private Listener listener;
+    private volatile Listener listener;
     private String connectedMac = null;
+    private int connectionGen = 0;
 
     private final Map<String, PairedDevice> knownDevices = new LinkedHashMap<>();
     private final Map<Integer, PairedDevice> pendingBatch = new LinkedHashMap<>();
     private int pendingBatchTotal = -1;
 
-    public synchronized void setListener(Listener listener) {
+    public void setListener(Listener listener) {
         this.listener = listener;
     }
 
@@ -156,12 +159,54 @@ public class SoundcoreClient {
         return all;
     }
 
-    public synchronized void connect(BluetoothAdapter adapter, String targetMac) throws IOException {
-        if (socket != null && socket.isConnected() && targetMac != null && targetMac.equalsIgnoreCase(connectedMac)) {
-            return;
+    private static void closeQuietly(BluetoothSocket s) {
+        if (s != null) {
+            try {
+                s.close();
+            } catch (IOException ignored) {
+            }
         }
-        close();
-        closed = false;
+    }
+
+    private BluetoothSocket[] detachLocked() {
+        closed = true;
+        connectionGen++;
+        connectedMac = null;
+        knownDevices.clear();
+        pendingBatch.clear();
+        pendingBatchTotal = -1;
+        BluetoothSocket oldSocket = socket;
+        socket = null;
+        out = null;
+        BluetoothSocket oldConnecting = connectingSocket;
+        connectingSocket = null;
+        readerThread = null;
+        return new BluetoothSocket[]{oldConnecting, oldSocket};
+    }
+
+    private synchronized boolean isActiveSocket(BluetoothSocket mySocket) {
+        return !closed && socket == mySocket;
+    }
+
+    public void connect(BluetoothAdapter adapter, String targetMac) throws IOException {
+        ensureConnected(adapter, targetMac);
+    }
+
+    private OutputStream ensureConnected(BluetoothAdapter adapter, String targetMac) throws IOException {
+        BluetoothSocket[] toClose;
+        final int myGen;
+        synchronized (this) {
+            if (socket != null && socket.isConnected() && connectedMac != null && out != null
+                    && (targetMac == null || targetMac.equalsIgnoreCase(connectedMac))) {
+                return out;
+            }
+            toClose = detachLocked();
+            closed = false;
+            myGen = ++connectionGen;
+        }
+        closeQuietly(toClose[0]);
+        closeQuietly(toClose[1]);
+
         if (adapter == null || !adapter.isEnabled()) {
             throw new IOException("Bluetooth is turned off");
         }
@@ -171,96 +216,151 @@ public class SoundcoreClient {
         }
 
         List<UUID> uuids = resolveCandidateUuids(dev);
-        IOException lastErr = null;
         BluetoothSocket opened = null;
         for (UUID uuid : uuids) {
-            try {
-                BluetoothSocket s = dev.createRfcommSocketToServiceRecord(uuid);
-                s.connect();
-                opened = s;
-                break;
-            } catch (IOException e) {
-                lastErr = e;
+            for (boolean secure : new boolean[]{true, false}) {
+                synchronized (this) {
+                    if (closed || myGen != connectionGen) {
+                        throw new IOException("Connection cancelled");
+                    }
+                }
+                BluetoothSocket s = null;
+                boolean cancelled = false;
+                try {
+                    s = secure
+                        ? dev.createRfcommSocketToServiceRecord(uuid)
+                        : dev.createInsecureRfcommSocketToServiceRecord(uuid);
+                    synchronized (this) {
+                        if (closed || myGen != connectionGen) {
+                            cancelled = true;
+                        } else {
+                            connectingSocket = s;
+                        }
+                    }
+                    if (!cancelled) {
+                        s.connect();
+                        opened = s;
+                        break;
+                    }
+                } catch (IOException e) {
+                    closeQuietly(s);
+                } finally {
+                    synchronized (this) {
+                        if (connectingSocket == s) {
+                            connectingSocket = null;
+                        }
+                    }
+                }
+                if (cancelled) {
+                    closeQuietly(s);
+                    throw new IOException("Connection cancelled");
+                }
             }
-            try {
-                BluetoothSocket s = dev.createInsecureRfcommSocketToServiceRecord(uuid);
-                s.connect();
-                opened = s;
+            if (opened != null) {
                 break;
-            } catch (IOException e) {
-                lastErr = e;
             }
         }
         if (opened == null) {
+            synchronized (this) {
+                if (closed || myGen != connectionGen) {
+                    throw new IOException("Connection cancelled");
+                }
+            }
             String name = dev.getName() != null ? dev.getName() : dev.getAddress();
             throw new IOException("Make sure " + name + " is on and connected");
         }
 
-        socket = opened;
-        connectedMac = dev.getAddress();
-        final InputStream in = socket.getInputStream();
-        out = socket.getOutputStream();
-
-        readerThread = new Thread(new Runnable() {
-            @Override
-            public void run() {
-                readLoop(in);
-            }
-        }, "SoundcoreReader");
-        readerThread.setDaemon(true);
-        readerThread.start();
-    }
-
-    public synchronized void close() {
-        closed = true;
-        connectedMac = null;
-        knownDevices.clear();
-        pendingBatch.clear();
-        pendingBatchTotal = -1;
-        if (socket != null) {
-            try {
-                socket.close();
-            } catch (IOException ignored) {
-            }
-            socket = null;
-            out = null;
+        final InputStream in;
+        final OutputStream os;
+        try {
+            in = opened.getInputStream();
+            os = opened.getOutputStream();
+        } catch (IOException e) {
+            closeQuietly(opened);
+            throw e;
         }
-        readerThread = null;
+
+        final BluetoothSocket mySocket = opened;
+        boolean cancelled;
+        synchronized (this) {
+            cancelled = closed || myGen != connectionGen;
+            if (!cancelled) {
+                socket = mySocket;
+                out = os;
+                connectedMac = dev.getAddress();
+                readerThread = new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        readLoop(mySocket, in);
+                    }
+                }, "SoundcoreReader");
+                readerThread.setDaemon(true);
+                readerThread.start();
+            }
+        }
+        if (cancelled) {
+            closeQuietly(mySocket);
+            throw new IOException("Connection cancelled");
+        }
+        return os;
     }
 
-    public synchronized void requestDeviceList(BluetoothAdapter adapter, String targetMac) throws IOException {
-        connect(adapter, targetMac);
+    public void close() {
+        BluetoothSocket[] toClose;
+        synchronized (this) {
+            toClose = detachLocked();
+        }
+        closeQuietly(toClose[0]);
+        closeQuietly(toClose[1]);
+    }
+
+    private void writeFrame(OutputStream os, byte[] frame) throws IOException {
+        synchronized (writeLock) {
+            synchronized (this) {
+                if (closed || out != os || os == null) {
+                    throw new IOException("Connection closed");
+                }
+            }
+            os.write(frame);
+            os.flush();
+        }
+    }
+
+    public void requestDeviceList(BluetoothAdapter adapter, String targetMac) throws IOException {
+        OutputStream os = ensureConnected(adapter, targetMac);
         byte[] cmd = withChecksum(new byte[]{0x08, (byte) 0xee, 0x00, 0x00, 0x00, 0x0b, 0x01, 0x0a, 0x00});
-        out.write(cmd);
-        out.flush();
+        writeFrame(os, cmd);
     }
 
-    public synchronized void setDeviceConnected(BluetoothAdapter adapter, String targetMac, byte[] macBytes, boolean connectDevice) throws IOException {
+    public void setDeviceConnected(BluetoothAdapter adapter, String targetMac, byte[] macBytes, boolean connectDevice) throws IOException {
         if (macBytes == null || macBytes.length != 6) {
             throw new IOException("Invalid MAC bytes");
         }
-        connect(adapter, targetMac);
+        OutputStream os = ensureConnected(adapter, targetMac);
         byte[] payload = new byte[]{
             0x08, (byte) 0xee, 0x00, 0x00, 0x00,
             0x0b, connectDevice ? (byte) 0x82 : (byte) 0x81,
             0x10, 0x00,
             macBytes[0], macBytes[1], macBytes[2], macBytes[3], macBytes[4], macBytes[5]
         };
-        out.write(withChecksum(payload));
-        out.flush();
+        writeFrame(os, withChecksum(payload));
     }
 
-    private void readLoop(InputStream in) {
+    private void readLoop(BluetoothSocket mySocket, InputStream in) {
         ByteArrayOutputStream buf = new ByteArrayOutputStream();
         byte[] tmp = new byte[512];
+        String disconnectReason = null;
         try {
-            while (!closed) {
+            while (isActiveSocket(mySocket)) {
                 int n = in.read(tmp);
-                if (n < 0) break;
+                if (n < 0) {
+                    disconnectReason = "Connection closed";
+                    break;
+                }
                 if (n > 0) {
                     buf.write(tmp, 0, n);
                     byte[] all = buf.toByteArray();
-                    int consumed = parseFrames(all);
+                    int consumed = parseFrames(mySocket, all);
                     if (consumed > 0) {
                         buf.reset();
                         if (consumed < all.length) {
@@ -270,17 +370,34 @@ public class SoundcoreClient {
                 }
             }
         } catch (IOException e) {
-            if (!closed) {
-                Listener l;
-                synchronized (this) {
+            disconnectReason = e.getMessage() != null ? e.getMessage() : "Connection lost";
+        }
+        if (disconnectReason != null) {
+            Listener l = null;
+            boolean shouldClose = false;
+            synchronized (this) {
+                if (socket == mySocket && !closed) {
+                    shouldClose = true;
+                    connectedMac = null;
+                    knownDevices.clear();
+                    pendingBatch.clear();
+                    pendingBatchTotal = -1;
+                    socket = null;
+                    out = null;
+                    readerThread = null;
                     l = listener;
                 }
-                if (l != null) l.onDisconnected(e.getMessage());
+            }
+            if (shouldClose) {
+                closeQuietly(mySocket);
+                if (l != null) {
+                    l.onDisconnected(disconnectReason);
+                }
             }
         }
     }
 
-    private int parseFrames(byte[] data) {
+    private int parseFrames(BluetoothSocket mySocket, byte[] data) {
         int i = 0;
         while (i + 9 <= data.length) {
             if (data[i] != 0x09 || data[i + 1] != (byte) 0xff || data[i + 2] != 0x00 || data[i + 3] != 0x00 || data[i + 4] != 0x01) {
@@ -294,6 +411,14 @@ public class SoundcoreClient {
             }
             if (i + frameLen > data.length) {
                 break;
+            }
+            int sum = 0;
+            for (int j = i; j < i + frameLen - 1; j++) {
+                sum += (data[j] & 0xff);
+            }
+            if ((sum & 0xff) != (data[i + frameLen - 1] & 0xff)) {
+                i++;
+                continue;
             }
             byte cmdGroup = data[i + 5];
             byte cmdId = data[i + 6];
@@ -317,6 +442,9 @@ public class SoundcoreClient {
                 List<PairedDevice> snapshot = null;
                 Listener l;
                 synchronized (this) {
+                    if (socket != mySocket || closed) {
+                        return data.length;
+                    }
                     if (idx == 1 || total != pendingBatchTotal) {
                         pendingBatch.clear();
                         pendingBatchTotal = total;
@@ -345,6 +473,9 @@ public class SoundcoreClient {
                     List<PairedDevice> snapshot = null;
                     Listener l;
                     synchronized (this) {
+                        if (socket != mySocket || closed) {
+                            return data.length;
+                        }
                         PairedDevice existing = knownDevices.get(macKey);
                         if (existing != null) {
                             knownDevices.put(macKey, existing.withConnected(conn));
